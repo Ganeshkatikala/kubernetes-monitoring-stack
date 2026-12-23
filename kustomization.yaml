@@ -1,0 +1,40 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Apply everything with: kubectl apply -k .
+# (Create the grafana-admin Secret first — see README. It is deliberately
+# not part of this kustomization so no password is committed to the repo.)
+
+namespace: monitoring
+
+resources:
+  - namespace.yaml
+  - prometheus/rbac.yaml
+  - prometheus/configmap.yaml
+  - prometheus/rules-configmap.yaml
+  - prometheus/deployment.yaml
+  - prometheus/service.yaml
+  - blackbox-exporter/configmap.yaml
+  - blackbox-exporter/deployment.yaml
+  - blackbox-exporter/service.yaml
+  - kube-state-metrics/rbac.yaml
+  - kube-state-metrics/deployment.yaml
+  - kube-state-metrics/service.yaml
+  - grafana/datasource-configmap.yaml
+  - grafana/dashboard-provider-configmap.yaml
+  - grafana/deployment.yaml
+  - grafana/service.yaml
+
+configMapGenerator:
+  # Dashboard JSON stays as a plain file in the repo (easy to edit/diff);
+  # kustomize turns it into the ConfigMap Grafana mounts.
+  - name: grafana-dashboards
+    namespace: monitoring
+    files:
+      - grafana/dashboards/kubernetes-overview.json
+    options:
+      # Keep the name stable so grafana/deployment.yaml can reference it.
+      disableNameSuffixHash: true
+      labels:
+        app: grafana
+        app.kubernetes.io/part-of: kubernetes-monitoring-stack
