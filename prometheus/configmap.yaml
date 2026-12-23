@@ -1,0 +1,155 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+  namespace: monitoring
+  labels:
+    app: prometheus
+    app.kubernetes.io/part-of: kubernetes-monitoring-stack
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 15s
+      evaluation_interval: 15s
+      external_labels:
+        cluster: local
+        stack: kubernetes-monitoring-stack
+
+    rule_files:
+      - /etc/prometheus/rules/alerts.yml
+
+    # NOTE: no Alertmanager is deployed by this stack yet, so firing alerts
+    # are visible in the Prometheus UI (/alerts) but are not routed to
+    # email/Slack/etc. Adding Alertmanager is on the roadmap (see README).
+    # alerting:
+    #   alertmanagers:
+    #     - static_configs:
+    #         - targets: ["alertmanager.monitoring.svc.cluster.local:9093"]
+
+    scrape_configs:
+      # Prometheus scraping itself.
+      - job_name: prometheus
+        static_configs:
+          - targets: ["localhost:9090"]
+
+      # kube-state-metrics: Kubernetes object state (pod restarts,
+      # deployment replicas, CrashLoopBackOff, ...).
+      - job_name: kube-state-metrics
+        static_configs:
+          - targets: ["kube-state-metrics.monitoring.svc.cluster.local:8080"]
+
+      # cloud-task-api (../cloud-task-api) exposes GET /health and GET /ready
+      # but does NOT expose a Prometheus /metrics endpoint, so it cannot be
+      # scraped directly. Instead blackbox-exporter probes those two HTTP
+      # endpoints and Prometheus scrapes the probe results
+      # (probe_success, probe_duration_seconds, ...).
+      # The app's Service is "cloud-task-api" in the default namespace
+      # (its manifests set no namespace), port 80 -> container 3000.
+      - job_name: blackbox-cloud-task-api
+        metrics_path: /probe
+        params:
+          module: [http_2xx]
+        static_configs:
+          - targets:
+              - http://cloud-task-api.default.svc.cluster.local/health
+              - http://cloud-task-api.default.svc.cluster.local/ready
+        relabel_configs:
+          - source_labels: [__address__]
+            target_label: __param_target
+          - source_labels: [__param_target]
+            target_label: instance
+          - target_label: __address__
+            replacement: blackbox-exporter.monitoring.svc.cluster.local:9115
+
+      # Roadmap: once cloud-task-api gains a real /metrics endpoint
+      # (e.g. via prom-client), scrape it directly and drop/keep the
+      # blackbox probe as an availability check:
+      # - job_name: cloud-task-api
+      #   kubernetes_sd_configs:
+      #     - role: pod
+      #   relabel_configs:
+      #     - source_labels: [__meta_kubernetes_pod_label_app]
+      #       regex: cloud-task-api
+      #       action: keep
+      #     - source_labels: [__meta_kubernetes_pod_container_port_number]
+      #       regex: "3000"
+      #       action: keep
+      #     - target_label: __metrics_path__
+      #       replacement: /metrics
+
+      # Annotation-based pod discovery: scrapes any pod annotated
+      # prometheus.io/scrape: "true" (optional prometheus.io/path and
+      # prometheus.io/port annotations are honoured).
+      - job_name: kubernetes-pods
+        kubernetes_sd_configs:
+          - role: pod
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+            action: keep
+            regex: "true"
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+            action: replace
+            target_label: __metrics_path__
+            regex: (.+)
+          - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+            action: replace
+            regex: ([^:]+)(?::\d+)?;(\d+)
+            replacement: $1:$2
+            target_label: __address__
+          - action: labelmap
+            regex: __meta_kubernetes_pod_label_(.+)
+          - source_labels: [__meta_kubernetes_namespace]
+            action: replace
+            target_label: namespace
+          - source_labels: [__meta_kubernetes_pod_name]
+            action: replace
+            target_label: pod
+
+      # Annotation-based service discovery: scrapes the endpoints of any
+      # Service annotated prometheus.io/scrape: "true".
+      - job_name: kubernetes-services
+        kubernetes_sd_configs:
+          - role: endpoints
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_service_annotation_prometheus_io_scrape]
+            action: keep
+            regex: "true"
+          - source_labels: [__meta_kubernetes_service_annotation_prometheus_io_path]
+            action: replace
+            target_label: __metrics_path__
+            regex: (.+)
+          - source_labels: [__address__, __meta_kubernetes_service_annotation_prometheus_io_port]
+            action: replace
+            regex: ([^:]+)(?::\d+)?;(\d+)
+            replacement: $1:$2
+            target_label: __address__
+          - action: labelmap
+            regex: __meta_kubernetes_service_label_(.+)
+          - source_labels: [__meta_kubernetes_namespace]
+            action: replace
+            target_label: namespace
+          - source_labels: [__meta_kubernetes_service_name]
+            action: replace
+            target_label: service
+
+      # cAdvisor metrics via the kubelet proxy: container CPU/memory usage.
+      # Needs the nodes/proxy permission granted in prometheus/rbac.yaml.
+      # Some managed clusters restrict this; if the job shows as down,
+      # remove it and use node-exporter / a cloud monitoring agent instead.
+      - job_name: kubernetes-nodes-cadvisor
+        scheme: https
+        tls_config:
+          ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+          insecure_skip_verify: true
+        bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+        kubernetes_sd_configs:
+          - role: node
+        relabel_configs:
+          - action: labelmap
+            regex: __meta_kubernetes_node_label_(.+)
+          - target_label: __address__
+            replacement: kubernetes.default.svc.cluster.local:443
+          - source_labels: [__meta_kubernetes_node_name]
+            regex: (.+)
+            target_label: __metrics_path__
+            replacement: /api/v1/nodes/$1/proxy/metrics/cadvisor
