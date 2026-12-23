@@ -1,0 +1,67 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-rules
+  namespace: monitoring
+  labels:
+    app: prometheus
+    app.kubernetes.io/part-of: kubernetes-monitoring-stack
+data:
+  alerts.yml: |
+    groups:
+      - name: kubernetes-monitoring-stack
+        rules:
+          # A scrape target (Prometheus itself, kube-state-metrics,
+          # blackbox-exporter, an annotated pod/service, cAdvisor) has
+          # been unreachable for 2 minutes.
+          - alert: TargetDown
+            expr: up == 0
+            for: 2m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Scrape target down: {{ $labels.job }} {{ $labels.instance }}"
+              description: "Prometheus has been unable to scrape {{ $labels.instance }} (job {{ $labels.job }}) for more than 2 minutes."
+
+          # blackbox-exporter could not get an HTTP 2xx from cloud-task-api's
+          # /health or /ready endpoint. This is the app-availability signal
+          # until the app exposes its own /metrics endpoint.
+          - alert: CloudTaskApiProbeFailed
+            expr: probe_success{job="blackbox-cloud-task-api"} == 0
+            for: 1m
+            labels:
+              severity: critical
+            annotations:
+              summary: "cloud-task-api probe failing: {{ $labels.instance }}"
+              description: "blackbox-exporter has failed to get a successful HTTP response from {{ $labels.instance }} for more than 1 minute. Check the cloud-task-api pods and Service in the default namespace."
+
+          # A container is stuck in CrashLoopBackOff (from kube-state-metrics).
+          - alert: PodCrashLooping
+            expr: kube_pod_container_status_waiting_reason{reason="CrashLoopBackOff"} == 1
+            for: 1m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Pod crash-looping: {{ $labels.namespace }}/{{ $labels.pod }}"
+              description: "Container {{ $labels.container }} in pod {{ $labels.namespace }}/{{ $labels.pod }} is in CrashLoopBackOff. Check `kubectl logs --previous` and the pod events."
+
+          # A container restarted more than 3 times in 15 minutes, even if it
+          # is not currently crash-looping.
+          - alert: HighRestarts
+            expr: increase(kube_pod_container_status_restarts_total[15m]) > 3
+            for: 0m
+            labels:
+              severity: warning
+            annotations:
+              summary: "High container restarts: {{ $labels.namespace }}/{{ $labels.pod }}"
+              description: "Container {{ $labels.container }} in pod {{ $labels.namespace }}/{{ $labels.pod }} restarted more than 3 times in the last 15 minutes."
+
+          # A Deployment does not have all its desired replicas available.
+          - alert: DeploymentReplicasMismatch
+            expr: kube_deployment_spec_replicas != kube_deployment_status_replicas_available
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Deployment replicas mismatch: {{ $labels.namespace }}/{{ $labels.deployment }}"
+              description: "Deployment {{ $labels.namespace }}/{{ $labels.deployment }} has {{ $value }} difference between desired and available replicas for more than 5 minutes."
