@@ -1,0 +1,20 @@
+# Local secrets — never commit real credentials
+*secret*.yaml
+!*secret*.example.yaml
+.env
+.env.*
+
+# Tooling / editor
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# Python (scripts/validate.py)
+__pycache__/
+*.pyc
+.venv/
+
+# Local cluster artefacts
+kubeconfig
+*.kubeconfig
